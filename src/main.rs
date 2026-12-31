@@ -1,5 +1,5 @@
 //! Terminates TCP in user space behind a TUN device; the Linux kernel is always the peer.
-//! `userspace-tcp-bench <smoltcp|lwip> <mtu> <idle connections>` prints one table row.
+//! `userspace-tcp-bench <smoltcp|smoltcp-split|lwip> <mtu> <idle connections>` prints one table row.
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
@@ -172,6 +172,150 @@ fn smol(fd: RawFd, mtu: usize) {
     }
 }
 
+/// One packet in, any number out: what a single connection sees of the TUN device.
+struct One<'b> {
+    fd: RawFd,
+    mtu: usize,
+    pkt: Option<&'b [u8]>,
+    out: &'b mut Vec<u8>,
+}
+impl Device for One<'_> {
+    type RxToken<'a> = Rx<'a> where Self: 'a;
+    type TxToken<'a> = Tx<'a> where Self: 'a;
+    fn receive(&mut self, _: T) -> Option<(Rx<'_>, Tx<'_>)> {
+        let p = self.pkt.take()?;
+        Some((Rx(p), Tx(self.fd, self.out)))
+    }
+    fn transmit(&mut self, _: T) -> Option<Tx<'_>> {
+        Some(Tx(self.fd, self.out))
+    }
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut c = DeviceCapabilities::default();
+        c.medium = Medium::Ip;
+        c.max_transmission_unit = self.mtu;
+        c
+    }
+}
+
+/// Same smoltcp, but every connection sits in a set of its own behind a hash map and an ordered
+/// timer queue, so a packet or a timer only ever touches the connection it belongs to.
+fn split(fd: RawFd, mtu: usize) {
+    use std::collections::{BTreeSet, HashMap};
+    type Key = (u32, u16, u16);
+    struct Conn {
+        set: SocketSet<'static>,
+        h: SocketHandle,
+        due: Option<T>,
+        dirty: bool,
+    }
+    let t0 = Instant::now();
+    let now = || T::from_micros(t0.elapsed().as_micros() as i64);
+    let (mut buf, mut out) = (vec![0u8; 65536], vec![0u8; 65536]);
+    let mut i = Interface::new(
+        Config::new(HardwareAddress::Ip),
+        &mut One { fd, mtu, pkt: None, out: &mut out },
+        now(),
+    );
+    i.update_ip_addrs(|a| a.push(IpCidr::new(IpAddress::v4(10, 9, 0, 2), 24)).unwrap());
+    i.routes_mut().add_default_ipv4_route(Ipv4Address::new(10, 9, 0, 1)).unwrap();
+    let mut none = SocketSet::new(vec![]);
+    let mut all: HashMap<Key, Conn> = HashMap::new();
+    let mut timers: BTreeSet<(T, Key)> = BTreeSet::new();
+    let mut work: Vec<Key> = vec![];
+    let (zero, mut junk) = (vec![0u8; 65536], vec![0u8; 65536]);
+    loop {
+        for _ in 0..64 {
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let p = &buf[..n as usize];
+            let l = (p[0] & 15) as usize * 4;
+            if p[0] >> 4 != 4 || p[9] != 6 || p.len() < l + 20 {
+                continue;
+            }
+            let k: Key = (
+                u32::from_be_bytes([p[12], p[13], p[14], p[15]]),
+                u16::from_be_bytes([p[l], p[l + 1]]),
+                u16::from_be_bytes([p[l + 2], p[l + 3]]),
+            );
+            let kind = k.2.wrapping_sub(5000);
+            if p[l + 13] & 0x12 == 2 && (SINK..=IDLE).contains(&kind) && !all.contains_key(&k) {
+                let n = if kind == SINK || kind == SOURCE { 1 << 20 } else { 1 << 16 };
+                let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; n]), tcp::SocketBuffer::new(vec![0; n]));
+                s.set_nagle_enabled(false);
+                s.listen(k.2).unwrap();
+                let mut set = SocketSet::new(vec![]);
+                let h = set.add(s);
+                all.insert(k, Conn { set, h, due: None, dirty: false });
+            }
+            let mut d = One { fd, mtu, pkt: Some(p), out: &mut out };
+            match all.get_mut(&k) {
+                Some(c) => {
+                    i.poll_ingress_single(now(), &mut d, &mut c.set);
+                    if !c.dirty {
+                        c.dirty = true;
+                        work.push(k);
+                    }
+                }
+                None => {
+                    i.poll_ingress_single(now(), &mut d, &mut none);
+                }
+            }
+        }
+        let t = now();
+        while let Some(&(at, k)) = timers.first() {
+            if at > t {
+                break;
+            }
+            timers.pop_first();
+            let c = all.get_mut(&k).unwrap();
+            c.due = None;
+            if !c.dirty {
+                c.dirty = true;
+                work.push(k);
+            }
+        }
+        for k in work.drain(..) {
+            let c = all.get_mut(&k).unwrap();
+            c.dirty = false;
+            let kind = k.2 - 5000;
+            let s = c.set.get_mut::<tcp::Socket>(c.h);
+            if kind == SOURCE {
+                while s.can_send() && s.send_slice(&zero).unwrap_or(0) > 0 {}
+            } else {
+                while s.can_recv() {
+                    let n = s.recv_slice(&mut junk).unwrap_or(0);
+                    if kind == ECHO {
+                        let _ = s.send_slice(&junk[..n]);
+                    }
+                }
+            }
+            if s.state() == tcp::State::CloseWait {
+                s.close();
+            }
+            let mut d = One { fd, mtu, pkt: None, out: &mut out };
+            while i.poll_egress(now(), &mut d, &mut c.set) != smoltcp::iface::PollResult::None {}
+            if let Some(at) = c.due.take() {
+                timers.remove(&(at, k));
+            }
+            if matches!(c.set.get::<tcp::Socket>(c.h).state(), tcp::State::Closed | tcp::State::TimeWait) {
+                all.remove(&k);
+                continue;
+            }
+            if let Some(at) = i.poll_at(now(), &c.set) {
+                c.due = Some(at);
+                timers.insert((at, k));
+            }
+        }
+        let ms = timers.first().map_or(1000, |x| {
+            let t = now();
+            if x.0 <= t { 0 } else { ((x.0 - t).total_micros().div_ceil(1000)).min(1000) as i32 }
+        });
+        wait(fd, ms);
+    }
+}
+
 fn lwip(fd: RawFd, mtu: usize) {
     unsafe {
         lw_start(fd, mtu as i32);
@@ -228,7 +372,11 @@ fn main() {
         let mut c = 0;
         unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut c) };
         tx.send(c).unwrap();
-        if w == "lwip" { lwip(fd, mtu) } else { smol(fd, mtu) }
+        match w.as_str() {
+            "lwip" => lwip(fd, mtu),
+            "smoltcp-split" => split(fd, mtu),
+            _ => smol(fd, mtu),
+        }
     });
     let clock = rx.recv().unwrap();
     std::thread::sleep(Duration::from_millis(200));
