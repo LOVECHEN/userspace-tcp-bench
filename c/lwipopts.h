@@ -1,0 +1,33 @@
+#define NO_SYS 1
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_IPV4 1
+#define LWIP_IPV6 0
+#define LWIP_ARP 0
+#define LWIP_ETHERNET 0
+#define LWIP_UDP 0
+#define LWIP_RAW 0
+#define LWIP_DHCP 0
+#define LWIP_STATS 0
+#define IP_REASSEMBLY 0
+#define IP_FRAG 0
+#define MEM_LIBC_MALLOC 1
+#define MEMP_MEM_MALLOC 1
+#define MEM_ALIGNMENT 8
+#define MEM_SIZE (1u << 30)
+#define LWIP_WND_SCALE 1
+#define TCP_RCV_SCALE 6
+#define TCP_WND (1024 * 1024)
+#define TCP_SND_BUF (1024 * 1024)
+#define TCP_MSS 64960
+#define TCP_SND_QUEUELEN 8000
+#define TCP_SNDLOWAT 65535
+#define TCP_SNDQUEUELOWAT 4000
+#define MEMP_NUM_TCP_SEG 8000
+#define TCP_LISTEN_BACKLOG 0
+#define TCP_MSL 100UL
+#define LWIP_TCP_SACK_OUT 0
+#define LWIP_DISABLE_TCP_SANITY_CHECKS 1
+#define LWIP_CHKSUM_ALGORITHM 3
+#define LWIP_NOASSERT 1
