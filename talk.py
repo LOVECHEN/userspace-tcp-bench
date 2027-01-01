@@ -14,7 +14,7 @@ kids = [subprocess.Popen(["Xvfb", ":7", "-screen", "0", "1024x768x24"])]
 time.sleep(2)
 kids.append(subprocess.Popen(["spice-vdagentd", "-x", "-d", "-d", "-X", "-f", "-u", "/tmp/uinput", "-s", P, "-S", "/tmp/agent.sock"]))
 time.sleep(1)
-kids.append(subprocess.Popen(["dbus-run-session", "spice-vdagent", "-x", "-d", "-S", "/tmp/agent.sock", "-o", "0", "-f", "/tmp/home/Downloads"], env=env))
+kids.append(subprocess.Popen(["dbus-run-session", "spice-vdagent", "-x", "-d", "-s", P, "-S", "/tmp/agent.sock", "-o", "0", "-f", "/tmp/home/Downloads"], env=env))
 srv.settimeout(20)
 c, _ = srv.accept()
 inbox = queue.Queue()
