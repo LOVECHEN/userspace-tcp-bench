@@ -1,0 +1,12 @@
+name: vdagent
+on: {push: {branches: [vdagent]}}
+jobs:
+  talk:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-24.04, ubuntu-22.04]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy spice-vdagent xvfb xclip dbus-x11
+      - run: dpkg -l spice-vdagent | tail -1; spice-vdagentd -h; spice-vdagent -h
+      - run: sudo python3 -I talk.py
