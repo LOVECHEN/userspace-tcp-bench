@@ -78,10 +78,10 @@ print("== grab, then withdraw")
 say(GRAB, 0, more=struct.pack("<I", 1)); time.sleep(.5); say(REL, 0); time.sleep(.5)
 r = subprocess.run(["xclip", "-o", "-selection", "clipboard"], env=env, capture_output=True, timeout=10); print(r)
 
-print("== refuse a request with type 0")
+print("== refuse a request with an empty answer")
 say(GRAB, 0, more=struct.pack("<I", 1)); time.sleep(.5)
 p = subprocess.Popen(["xclip", "-o", "-selection", "clipboard"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-wait(REQ); say(CLIP, 0, 0); print(p.communicate(timeout=10))
+wait(REQ); say(CLIP, 0, 1); print(p.communicate(timeout=10))
 
 def send(n, name, data, cancel=False):
     say(START, n, more=f"[vdagent-file-xfer]\nname={name}\nsize={len(data)}\nfile-xfer-nr=1\nfile-xfer-total=1\n\0".encode())
